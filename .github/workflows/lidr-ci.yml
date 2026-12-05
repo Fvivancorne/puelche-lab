@@ -21,8 +21,25 @@ jobs:
   static-and-unit:
     name: Capa 1-2 Static & Unit
     runs-on: ubuntu-latest
+    outputs:
+      has_playwright: ${{ steps.detect.outputs.has_playwright }}
+      has_mutation: ${{ steps.detect.outputs.has_mutation }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Detect optional harnesses
+        id: detect
+        run: |
+          if [ -f playwright.config.ts ] || [ -f playwright.config.mjs ]; then
+            echo "has_playwright=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_playwright=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f stryker.config.mjs ] || [ -f stryker.config.json ] || [ -f scripts/mutmut_gate.sh ]; then
+            echo "has_mutation=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_mutation=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Node.js
         if: hashFiles('package.json') != ''
@@ -65,7 +82,7 @@ jobs:
   e2e-playwright:
     name: Capa 3 Playwright E2E (:3001)
     needs: static-and-unit
-    if: hashFiles('playwright.config.ts', 'playwright.config.mjs') != ''
+    if: needs.static-and-unit.outputs.has_playwright == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,7 +151,7 @@ jobs:
   mutation-testing:
     name: Capa 2b Mutation Testing (PR / Main / Nightly)
     needs: static-and-unit
-    if: ${{ hashFiles('stryker.config.mjs', 'stryker.config.json', 'scripts/mutmut_gate.sh') != '' }}
+    if: needs.static-and-unit.outputs.has_mutation == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
