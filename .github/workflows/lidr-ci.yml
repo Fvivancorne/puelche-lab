@@ -1,0 +1,200 @@
+name: LIDR Quality Gate & Vercel Preview
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: lidr-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  static-and-unit:
+    name: Capa 1-2 Static & Unit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: hashFiles('package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install Node deps & run Capa 1-2
+        if: hashFiles('package.json') != ''
+        run: |
+          npm ci
+          if [ -f tsconfig.json ] && [ -x node_modules/.bin/tsc ]; then
+            ./node_modules/.bin/tsc --noEmit
+          fi
+          if node -e "const p=require('./package.json'); process.exit(p.scripts?.lint ? 0 : 1)"; then
+            npm run lint
+          fi
+          if [ -x node_modules/.bin/vitest ]; then
+            ./node_modules/.bin/vitest run --reporter=dot
+          elif node -e "const p=require('./package.json'); process.exit(p.scripts?.test ? 0 : 1)"; then
+            npm test -- --if-present
+          fi
+
+      - name: Setup Python
+        if: hashFiles('pyproject.toml', 'requirements.txt') != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python deps & run Capa 1-2
+        if: hashFiles('pyproject.toml', 'requirements.txt') != ''
+        run: |
+          python -m pip install --upgrade pip ruff pytest
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f pyproject.toml ]; then pip install -e ".[dev]" || pip install -e . || true; fi
+          ruff check .
+          if [ -d tests ]; then pytest -q; fi
+
+  e2e-playwright:
+    name: Capa 3 Playwright E2E (:3001)
+    needs: static-and-unit
+    if: hashFiles('playwright.config.ts', 'playwright.config.mjs') != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install deps & Playwright browsers
+        run: |
+          npm ci
+          npx playwright install chromium webkit --with-deps
+
+      - name: Build app if build script exists
+        run: |
+          if node -e "const p=require('./package.json'); process.exit(p.scripts?.build ? 0 : 1)"; then
+            npm run build
+          fi
+
+      - name: Run Playwright E2E on :3001 (Chromium, WebKit & Mobile WebKit)
+        env:
+          PORT: "3001"
+        run: npx playwright test --project=chromium --project=webkit --project=mobile-webkit
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
+
+  vercel-preview:
+    name: Etapa 5 Vercel Preview Deploy
+    needs: [static-and-unit, e2e-playwright]
+    if: ${{ always() && github.event_name == 'pull_request' && needs.static-and-unit.result == 'success' && (needs.e2e-playwright.result == 'success' || needs.e2e-playwright.result == 'skipped') && secrets.VERCEL_TOKEN != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Pull, Build & Deploy Preview to Vercel
+        id: deploy
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          npx --yes vercel@latest pull --yes --environment=preview --token="$VERCEL_TOKEN"
+          npx --yes vercel@latest build --token="$VERCEL_TOKEN"
+          PREVIEW_URL=$(npx --yes vercel@latest deploy --prebuilt --token="$VERCEL_TOKEN")
+          echo "url=$PREVIEW_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Comment Preview URL on PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          gh pr comment "${{ github.event.pull_request.number }}" --body "Preview Vercel listo tras Capa 1-3 en verde: $PREVIEW_URL"
+
+  mutation-testing:
+    name: Capa 2b Mutation Testing (PR / Main / Nightly)
+    needs: static-and-unit
+    if: ${{ hashFiles('stryker.config.mjs', 'stryker.config.json', 'scripts/mutmut_gate.sh') != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: hashFiles('package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Run Stryker (TS)
+        if: hashFiles('stryker.config.mjs', 'stryker.config.json') != ''
+        run: |
+          npm ci
+          if [ -x node_modules/.bin/stryker ]; then
+            ./node_modules/.bin/stryker run
+          else
+            npx --yes @stryker-mutator/core run
+          fi
+
+      - name: Run Mutmut (Python)
+        if: hashFiles('scripts/mutmut_gate.sh') != ''
+        run: |
+          python -m pip install --upgrade pip mutmut pytest
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f pyproject.toml ]; then pip install -e ".[dev]" || pip install -e . || true; fi
+          bash scripts/mutmut_gate.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-reports
+          path: |
+            reports/mutation/
+            .lidr/mutmut-survivors.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  vercel-production:
+    name: Etapa 6 Vercel Production (Aprobación Humana)
+    needs: [static-and-unit, e2e-playwright, mutation-testing]
+    if: ${{ always() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && needs.static-and-unit.result == 'success' && (needs.e2e-playwright.result == 'success' || needs.e2e-playwright.result == 'skipped') && (needs.mutation-testing.result == 'success' || needs.mutation-testing.result == 'skipped') && secrets.VERCEL_TOKEN != '' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.deploy_prod.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Pull, Build & Deploy Production to Vercel
+        id: deploy_prod
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          npx --yes vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
+          npx --yes vercel@latest build --prod --token="$VERCEL_TOKEN"
+          PROD_URL=$(npx --yes vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN")
+          echo "url=$PROD_URL" >> "$GITHUB_OUTPUT"

@@ -30,6 +30,11 @@ yarn-error.log*
 # Agent & Context artifacts
 .agents/
 repomix*.xml
+.lidr/
+.lidr/harness-audit.jsonl
+.codegraph/
+.stryker-tmp/
+/reports/
 
 # Jury audit runs
 .jury/**/shots*/
