@@ -101,7 +101,7 @@ jobs:
   vercel-preview:
     name: Etapa 5 Vercel Preview Deploy
     needs: [static-and-unit, e2e-playwright]
-    if: ${{ always() && github.event_name == 'pull_request' && needs.static-and-unit.result == 'success' && (needs.e2e-playwright.result == 'success' || needs.e2e-playwright.result == 'skipped') && secrets.VERCEL_TOKEN != '' }}
+    if: ${{ always() && github.event_name == 'pull_request' && needs.static-and-unit.result == 'success' && (needs.e2e-playwright.result == 'success' || needs.e2e-playwright.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -112,6 +112,7 @@ jobs:
 
       - name: Pull, Build & Deploy Preview to Vercel
         id: deploy
+        if: ${{ secrets.VERCEL_TOKEN != '' }}
         env:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
@@ -123,6 +124,7 @@ jobs:
           echo "url=$PREVIEW_URL" >> "$GITHUB_OUTPUT"
 
       - name: Comment Preview URL on PR
+        if: ${{ steps.deploy.outputs.url != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIEW_URL: ${{ steps.deploy.outputs.url }}
@@ -175,7 +177,7 @@ jobs:
   vercel-production:
     name: Etapa 6 Vercel Production (Aprobación Humana)
     needs: [static-and-unit, e2e-playwright, mutation-testing]
-    if: ${{ always() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && needs.static-and-unit.result == 'success' && (needs.e2e-playwright.result == 'success' || needs.e2e-playwright.result == 'skipped') && (needs.mutation-testing.result == 'success' || needs.mutation-testing.result == 'skipped') && secrets.VERCEL_TOKEN != '' }}
+    if: ${{ always() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && needs.static-and-unit.result == 'success' && (needs.e2e-playwright.result == 'success' || needs.e2e-playwright.result == 'skipped') && (needs.mutation-testing.result == 'success' || needs.mutation-testing.result == 'skipped') }}
     runs-on: ubuntu-latest
     environment:
       name: production
@@ -189,6 +191,7 @@ jobs:
 
       - name: Pull, Build & Deploy Production to Vercel
         id: deploy_prod
+        if: ${{ secrets.VERCEL_TOKEN != '' }}
         env:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
