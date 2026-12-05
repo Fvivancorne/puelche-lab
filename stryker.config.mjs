@@ -1,0 +1,38 @@
+/** @type {import('@stryker-mutator/api/core').PartialStrykerOptions} */
+export default {
+  packageManager: "npm",
+  reporters: ["clear-text", "progress", "html", "json"],
+  htmlReporter: { fileName: "reports/mutation/stryker.html" },
+  jsonReporter: { fileName: "reports/mutation/stryker.json" },
+  testRunner: "vitest",
+  coverageAnalysis: "perTest",
+  ignorePatterns: [
+    ".next",
+    ".claude",
+    ".cursor",
+    ".codegraph",
+    ".lidr",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "codex.md",
+    "openspec",
+    "ai-specs",
+    "docs",
+    "public",
+    "out",
+    "reports",
+    ".stryker-tmp",
+  ],
+  mutate: [
+    "src/contracts/**/*.ts",
+    "src/lib/utils.ts",
+  ],
+  thresholds: {
+    high: 80,
+    low: 60,
+    break: 80,
+  },
+  concurrency: 4,
+  timeoutMS: 10000,
+};
